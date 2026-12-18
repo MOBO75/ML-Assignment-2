@@ -787,7 +787,6 @@ def run_experiment(
         learning_rate=learning_rate, seed=seed,
     )
 
-    # The test set is kept separate and evaluated only after training.
     test_predictions, test_probabilities = model.predict(
         X_test, return_probabilities=True
     )
