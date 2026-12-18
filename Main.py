@@ -763,6 +763,7 @@ def run_experiment(
         class_names, stats,
     ) = load_and_prepare_data(data_dir, seed=seed)
 
+
     model = NeuralNetwork(
         input_size=NUM_FEATURES,
         hidden_sizes=hidden_sizes,
@@ -808,22 +809,83 @@ def run_experiment(
 
 
 def predict_image(model, image, stats, class_names=CLASS_NAMES):
-    """Predict one raw 28x28 or flat 784-pixel image and return its letter."""
+    """Predict one raw 28x28 or flat 784-pixel image, print its class, and return it."""
     processed = preprocess_single(image, stats)
     class_index = int(model.predict(processed.reshape(1, -1))[0])
-    return class_names[class_index]
+    predicted_class = class_names[class_index]
+    print(f"Predicted Sign: {predicted_class}")
+    return predicted_class
+
+
+
+def get_positive_integer(message):
+    while True:
+        try:
+            value = int(input(message))
+
+            if value > 0:
+                return value
+
+            print("Please enter a positive number.")
+
+        except ValueError:
+            print("Invalid input. Please enter an integer.")
+
+
+def get_user_configuration():
+    print("\n===== Neural Network Configuration =====")
+
+    num_hidden_layers = get_positive_integer(
+        "Enter number of hidden layers: "
+    )
+
+    hidden_sizes = []
+
+    for i in range(num_hidden_layers):
+        neurons = get_positive_integer(
+            f"Enter number of neurons in hidden layer {i + 1}: "
+        )
+
+        hidden_sizes.append(neurons)
+
+    while True:
+        activation = input(
+            "Choose activation function (sigmoid/relu): "
+        ).strip().lower()
+
+        if activation in ("sigmoid", "relu"):
+            break
+
+        print("Invalid choice. Enter sigmoid or relu.")
+
+    return tuple(hidden_sizes), activation
 
 
 if __name__ == "__main__":
+
     DATA_DIR = Path("./data")
+
+    hidden_sizes, activation = get_user_configuration()
+
+    print("\n===== Starting Training =====")
+    print("Hidden layers:", hidden_sizes)
+    print("Activation function:", activation)
 
     results = run_experiment(
         data_dir=DATA_DIR,
-        epochs=20,
+        epochs=50,
         batch_size=64,
         learning_rate=0.01,
-        hidden_sizes=(128, 64),
-        activation="sigmoid",
+        hidden_sizes=hidden_sizes,
+        activation=activation,
         seed=42,
         run_gradient_check=True,
+    )
+
+    sample = pd.read_csv(DATA_DIR / "sign_mnist_test.csv", nrows=1)
+
+    predict_image(
+        results["model"],
+        sample.iloc[0, 1:].to_numpy(),
+        results["stats"],
     )
