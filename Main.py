@@ -584,6 +584,18 @@ class NeuralNetwork:
 
         return {"dW": dW, "db": db}
 
+
+
+    def predict(self, X, return_probabilities=False):
+        """Predict class indices for a batch of already-preprocessed images."""
+        probs, _ = self.forward(X)
+        predictions = np.argmax(probs, axis=1).astype(np.int64)
+
+        if return_probabilities:
+            return predictions, probs
+
+        return predictions
+
     def update_weights(self, grads, learning_rate=0.01):
         """Update weights and biases using gradient descent."""
         if learning_rate <= 0:
@@ -592,3 +604,227 @@ class NeuralNetwork:
         for l in range(self.num_layers):
             self.weights[l] -= learning_rate * grads["dW"][l]
             self.biases[l] -= learning_rate * grads["db"][l]
+
+# ======================== GRADIENT CHECKING ========================
+
+def gradient_check(
+    model, X, y, epsilon=1e-5, max_checks_per_tensor=10, seed=42
+):
+    """Compare analytical gradients to numerical approximations."""
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y)
+
+    if X.ndim != 2 or X.shape[0] == 0 or X.shape[1] != model.input_size:
+        raise ValueError("X must be a non-empty batch with the model input size.")
+    if y.shape != (X.shape[0],) or not np.issubdtype(y.dtype, np.integer):
+        raise ValueError("y must contain one integer class index per sample.")
+    if epsilon <= 0:
+        raise ValueError("epsilon must be positive.")
+    if max_checks_per_tensor <= 0:
+        raise ValueError("max_checks_per_tensor must be positive.")
+
+    _, cache = model.forward(X)
+    analytical = model.backward(cache, y)
+    rng = np.random.default_rng(seed)
+    results = []
+
+    for parameter_name, parameters, gradients in (
+        ("W", model.weights, analytical["dW"]),
+        ("b", model.biases, analytical["db"]),
+    ):
+        for layer_index, (parameter, gradient) in enumerate(zip(parameters, gradients)):
+            flat_indices = np.arange(parameter.size)
+            if len(flat_indices) > max_checks_per_tensor:
+                flat_indices = rng.choice(
+                    flat_indices, size=max_checks_per_tensor, replace=False
+                )
+
+            numerical_values = []
+            analytical_values = []
+
+            for flat_index in flat_indices:
+                index = np.unravel_index(int(flat_index), parameter.shape)
+                original_value = parameter[index]
+
+                try:
+                    parameter[index] = original_value + epsilon
+                    plus_probs, _ = model.forward(X)
+                    loss_plus = model.compute_loss(plus_probs, y)
+
+                    parameter[index] = original_value - epsilon
+                    minus_probs, _ = model.forward(X)
+                    loss_minus = model.compute_loss(minus_probs, y)
+                finally:
+                    parameter[index] = original_value
+
+                numerical_gradient = (loss_plus - loss_minus) / (2.0 * epsilon)
+                numerical_values.append(numerical_gradient)
+                analytical_values.append(float(gradient[index]))
+
+            numerical_values = np.asarray(numerical_values)
+            analytical_values = np.asarray(analytical_values)
+            denominator = np.maximum(
+                1e-12, np.abs(numerical_values) + np.abs(analytical_values)
+            )
+            relative_errors = np.abs(
+                numerical_values - analytical_values
+            ) / denominator
+
+            results.append({
+                "parameter": parameter_name,
+                "layer": layer_index,
+                "checked": int(len(flat_indices)),
+                "max_relative_error": float(np.max(relative_errors)),
+                "mean_relative_error": float(np.mean(relative_errors)),
+            })
+
+    overall_max = max(item["max_relative_error"] for item in results)
+    return {
+        "passed": overall_max < 1e-5,
+        "max_relative_error": overall_max,
+        "details": results,
+    }
+
+
+# ======================== TRAINING LOOP ========================
+
+def train_model(
+    model, X_train, y_train, X_val, y_val,
+    epochs=20, batch_size=64, learning_rate=0.01, seed=42, verbose=True
+):
+    """Train the model using mini-batch gradient descent."""
+    X_train = np.asarray(X_train, dtype=float)
+    y_train = np.asarray(y_train)
+    X_val = np.asarray(X_val, dtype=float)
+    y_val = np.asarray(y_val)
+
+    if X_train.ndim != 2 or X_train.shape[1] != model.input_size:
+        raise ValueError("X_train has an invalid shape.")
+    if X_val.ndim != 2 or X_val.shape[1] != model.input_size:
+        raise ValueError("X_val has an invalid shape.")
+    if y_train.shape != (len(X_train),) or y_val.shape != (len(X_val),):
+        raise ValueError("Each sample must have exactly one class label.")
+    if len(X_train) == 0 or len(X_val) == 0:
+        raise ValueError("Training and validation sets must not be empty.")
+    if epochs <= 0 or batch_size <= 0 or learning_rate <= 0:
+        raise ValueError("epochs, batch_size, and learning_rate must be positive.")
+
+    history = {
+        "train_loss": [], "train_accuracy": [],
+        "val_loss": [], "val_accuracy": [],
+    }
+
+    for epoch in range(epochs):
+        epoch_seed = None if seed is None else seed + epoch
+        for X_batch, y_batch in create_mini_batches(
+            X_train, y_train, batch_size=batch_size, shuffle=True, seed=epoch_seed
+        ):
+            probabilities, cache = model.forward(X_batch)
+            gradients = model.backward(cache, y_batch)
+            model.update_weights(gradients, learning_rate=learning_rate)
+
+        train_probabilities, _ = model.forward(X_train)
+        val_probabilities, _ = model.forward(X_val)
+
+        train_loss = model.compute_loss(train_probabilities, y_train)
+        val_loss = model.compute_loss(val_probabilities, y_val)
+        train_predictions = np.argmax(train_probabilities, axis=1)
+        val_predictions = np.argmax(val_probabilities, axis=1)
+        train_accuracy = compute_accuracy(y_train, train_predictions)
+        val_accuracy = compute_accuracy(y_val, val_predictions)
+
+        history["train_loss"].append(train_loss)
+        history["train_accuracy"].append(train_accuracy)
+        history["val_loss"].append(val_loss)
+        history["val_accuracy"].append(val_accuracy)
+
+        if verbose:
+            print(
+                f"Epoch {epoch + 1:03d}/{epochs} | "
+                f"train_loss={train_loss:.4f} | "
+                f"train_acc={train_accuracy:.4f} | "
+                f"val_loss={val_loss:.4f} | "
+                f"val_acc={val_accuracy:.4f}"
+            )
+
+    return history
+
+
+# ======================== FINAL INTEGRATION ========================
+
+def run_experiment(
+    data_dir, epochs=20, batch_size=64, learning_rate=0.01,
+    hidden_sizes=(128, 64), activation="sigmoid", seed=42,
+    run_gradient_check=True
+):
+    """Load data, optionally check gradients, train, and evaluate the test set."""
+    (
+        X_train, y_train, X_val, y_val, X_test, y_test,
+        class_names, stats,
+    ) = load_and_prepare_data(data_dir, seed=seed)
+
+    model = NeuralNetwork(
+        input_size=NUM_FEATURES,
+        hidden_sizes=hidden_sizes,
+        output_size=NUM_CLASSES,
+        seed=seed,
+        activation=activation,
+    )
+
+    check_result = None
+    if run_gradient_check:
+        check_count = min(4, len(X_train))
+        check_result = gradient_check(
+            model, X_train[:check_count], y_train[:check_count],
+            max_checks_per_tensor=10, seed=seed,
+        )
+        print("Gradient check:", "PASSED" if check_result["passed"] else "CHECK FAILED")
+        print("Maximum relative error:", check_result["max_relative_error"])
+
+    history = train_model(
+        model, X_train, y_train, X_val, y_val,
+        epochs=epochs, batch_size=batch_size,
+        learning_rate=learning_rate, seed=seed,
+    )
+
+    # The test set is kept separate and evaluated only after training.
+    test_predictions, test_probabilities = model.predict(
+        X_test, return_probabilities=True
+    )
+    test_results = evaluate_predictions(y_test, test_predictions)
+
+    print(f"Test accuracy: {test_results['accuracy']:.4f}")
+    print("Top confusions:", test_results["top_confusions"])
+
+    return {
+        "model": model,
+        "history": history,
+        "gradient_check": check_result,
+        "test_results": test_results,
+        "test_predictions": test_predictions,
+        "test_probabilities": test_probabilities,
+        "class_names": class_names,
+        "stats": stats,
+    }
+
+
+def predict_image(model, image, stats, class_names=CLASS_NAMES):
+    """Predict one raw 28x28 or flat 784-pixel image and return its letter."""
+    processed = preprocess_single(image, stats)
+    class_index = int(model.predict(processed.reshape(1, -1))[0])
+    return class_names[class_index]
+
+
+if __name__ == "__main__":
+    DATA_DIR = Path("./data")
+
+    results = run_experiment(
+        data_dir=DATA_DIR,
+        epochs=20,
+        batch_size=64,
+        learning_rate=0.01,
+        hidden_sizes=(128, 64),
+        activation="sigmoid",
+        seed=42,
+        run_gradient_check=True,
+    )
